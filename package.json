@@ -1,6 +1,6 @@
 {
   "name": "@wxg-prc-cpg/dsh-weknora",
-  "version": "0.1.0-shared.1",
+  "version": "0.1.0-shared.2",
   "description": "WeKnora knowledge retrieval tools for DeepSeek Harness (dsh): semantic search, document reading and RAG/agent answers over your own knowledge bases.",
   "keywords": [
     "dsh",
