@@ -25,12 +25,33 @@ interface DocumentMatch {
   knowledge_base: string
 }
 
+/**
+ * How many bases were actually searched, as far as the client can tell.
+ *
+ * The server drops unreadable bases silently (ACL failure = `continue`), so
+ * `requested` vs `hit` is an inference, not the server's truth: a miss may be
+ * "no relevant content" or "the share was revoked". Only a `verify_scope`
+ * probe (one GET per missed base) separates the two; `verified` records
+ * whether that happened, and `unreadable_kb_ids` lists what it found.
+ */
+interface SearchScope {
+  requested_kbs: number
+  hit_kbs: number
+  missed_kbs: number
+  hit_kb_ids: string[]
+  /** Pre-rerank candidate volume from `meta.rerank.candidate_count`; 0 when the server sends no meta. */
+  candidates: number
+  verified: boolean
+  unreadable_kb_ids?: string[]
+}
+
 interface SearchValue {
   query: string
   knowledge_base_ids: string[]
   count: number
   results: SearchHit[]
   documents: DocumentMatch[]
+  scope: SearchScope
 }
 
 interface KnowledgeBasesValue {
@@ -92,6 +113,31 @@ function boundedIntArg(args: unknown, field: string, fallback: number, max: numb
   const value = argRecord(args)[field]
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return fallback
   return Math.min(Math.floor(value), max)
+}
+
+/**
+ * One footer line that makes "how many bases were actually searched" visible
+ * in the rendered result.
+ *
+ * Wording is deliberate: a miss is NOT reported as unreadable. Only bases the
+ * `verify_scope` probe rejected are called unreadable (share revoked or base
+ * gone); without the probe we say the cause was not verified, so the model
+ * knows it may pass `verify_scope` to find out.
+ */
+function scopeFooter(scope: SearchScope | undefined, count: number): string {
+  if (scope === undefined) return ''
+  const parts = [`请求 ${scope.requested_kbs} 库`, `命中 ${scope.hit_kbs} 库`, `返回 ${count} 段`]
+  if (scope.candidates > 0) parts.splice(2, 0, `候选 ${scope.candidates}`)
+  if (scope.missed_kbs > 0) {
+    if (scope.verified) {
+      parts.push(scope.unreadable_kb_ids && scope.unreadable_kb_ids.length > 0
+        ? `⚠ 未命中的 ${scope.missed_kbs} 库中 ${scope.unreadable_kb_ids.length} 个不可读（${scope.unreadable_kb_ids.join(', ')}，分享可能已撤销）`
+        : `未命中的 ${scope.missed_kbs} 库均已核实可读（内容不相关）`)
+    } else {
+      parts.push(`未命中 ${scope.missed_kbs} 库（原因未核实，可传 verify_scope 区分“无内容”与“不可读”）`)
+    }
+  }
+  return `\n\n范围：${parts.join(' · ')}`
 }
 
 /** Prefer a human title, then the source filename, then the opaque id. */
@@ -300,6 +346,12 @@ export function createTools(client: WeknoraClient, config: ResolvedConfig): Tool
           knowledge_base_ids: { ...STRING_ARRAY, description: 'Restrict the search to these knowledge base ids.' },
           knowledge_ids: { ...STRING_ARRAY, description: 'Restrict the search to these document ids.' },
           max_results: { type: 'integer', description: `Maximum passages to return (default ${config.maxResults}).` },
+          verify_scope: {
+            type: 'boolean',
+            description: 'Verify each requested knowledge base that produced no hit is still readable '
+              + '(one GET per silent base; 403/404 = share revoked or base gone). '
+              + 'Only use it when hits look unexpectedly thin.',
+          },
         },
         required: ['query'],
         additionalProperties: false,
@@ -345,12 +397,27 @@ export function createTools(client: WeknoraClient, config: ResolvedConfig): Tool
                 additionalProperties: false,
               },
             },
+            scope: {
+              type: 'object',
+              properties: {
+                requested_kbs: { type: 'integer' },
+                hit_kbs: { type: 'integer' },
+                missed_kbs: { type: 'integer' },
+                hit_kb_ids: STRING_ARRAY,
+                candidates: { type: 'integer' },
+                verified: { type: 'boolean' },
+                unreadable_kb_ids: STRING_ARRAY,
+              },
+              required: ['requested_kbs', 'hit_kbs', 'missed_kbs', 'hit_kb_ids', 'candidates', 'verified'],
+              additionalProperties: false,
+            },
           },
-          required: ['query', 'knowledge_base_ids', 'count', 'results', 'documents'],
+          required: ['query', 'knowledge_base_ids', 'count', 'results', 'documents', 'scope'],
           additionalProperties: false,
         },
         render: (_args, value) => {
           const result = value as SearchValue
+          const footer = scopeFooter(result.scope, result.count)
           const named = result.documents.length === 0
             ? ''
             : `\n\nDocuments named "${result.query}" (read them with ${name('read_document')}):\n`
@@ -360,15 +427,15 @@ export function createTools(client: WeknoraClient, config: ResolvedConfig): Tool
             if (named === '') {
               return text(`Nothing in WeKnora matched "${result.query}" `
                 + `(searched: ${describeScope(result.knowledge_base_ids)}). `
-                + 'Try a differently worded query, or widen the knowledge base scope.')
+                + 'Try a differently worded query, or widen the knowledge base scope.' + footer)
             }
-            return text(`No passage matched "${result.query}", but its name matches document(s).${named}`)
+            return text(`No passage matched "${result.query}", but its name matches document(s).${named}${footer}`)
           }
           const blocks = result.results.map(hit =>
             `[${hit.rank}] ${hit.document} · score ${formatScore(hit.score)} · chunk ${hit.chunk_index} `
             + `· knowledge_id: ${hit.knowledge_id}\n${hit.content}${hit.truncated ? '\n(passage truncated)' : ''}`)
           return text(`${result.count} passage(s) for "${result.query}" `
-            + `(searched: ${describeScope(result.knowledge_base_ids)}):\n\n${blocks.join('\n\n')}${named}`)
+            + `(searched: ${describeScope(result.knowledge_base_ids)}):\n\n${blocks.join('\n\n')}${named}${footer}`)
         },
       },
       async execute(args, exec): Promise<SearchValue> {
@@ -387,12 +454,42 @@ export function createTools(client: WeknoraClient, config: ResolvedConfig): Tool
             + 'nothing to search. Check the deployment\'s API key scope.')
         }
         const limit = boundedIntArg(args, 'max_results', config.maxResults, config.maxResults)
-        const [hits, named] = await Promise.all([
-          client.search({ query, knowledgeBaseIds, knowledgeIds }, exec.signal),
+        // The server drops unreadable bases silently (ACL failure = `continue`),
+        // so "how many bases were actually searched" is inferred here from the
+        // request set vs the hit set. `verify_scope` probes each missed base
+        // (200 = readable, 403/404 = share revoked or gone) to separate "no
+        // relevant content" from "never searched at all".
+        const verifyScope = argRecord(args).verify_scope === true
+        const [{ data: hits, meta }, named] = await Promise.all([
+          client.searchWithMeta({ query, knowledgeBaseIds, knowledgeIds }, exec.signal),
           // By-name matching is an enrichment, and older WeKnora builds may not
           // route it. Losing it must not cost the model its passages.
           client.findDocuments({ keyword: query, limit }, exec.signal).catch(() => []),
         ])
+        const hitKbIds = [...new Set(hits
+          .map(hit => hit.knowledge_base_id)
+          .filter((id): id is string => typeof id === 'string' && id !== ''))]
+        const hitKbSet = new Set(hitKbIds)
+        const missedKbIds = knowledgeBaseIds.filter(id => !hitKbSet.has(id))
+        const candidates = typeof meta.rerank?.candidate_count === 'number' ? meta.rerank.candidate_count : 0
+        const scope: SearchScope = {
+          requested_kbs: knowledgeBaseIds.length,
+          hit_kbs: hitKbIds.length,
+          missed_kbs: missedKbIds.length,
+          hit_kb_ids: hitKbIds,
+          candidates,
+          verified: false,
+        }
+        if (verifyScope && missedKbIds.length > 0) {
+          // Probe only the missed bases; a transport failure maps to
+          // "unknown" rather than "unreadable" so a blip is never misreported
+          // as a revoked share.
+          const statuses = await Promise.all(missedKbIds.map(id =>
+            client.probeKnowledgeBase(id, exec.signal).catch(() => 'unknown' as const)))
+          const unreadable = missedKbIds.filter((_, index) => statuses[index] === 'unreadable')
+          scope.verified = true
+          if (unreadable.length > 0) scope.unreadable_kb_ids = unreadable
+        }
         const results = hits.slice(0, limit).map((hit, index) => projectHit(hit, index + 1, config.maxChunkChars))
         return {
           query,
@@ -400,6 +497,7 @@ export function createTools(client: WeknoraClient, config: ResolvedConfig): Tool
           count: results.length,
           results,
           documents: projectNamedDocuments(named, results, knowledgeBaseIds, knowledgeIds),
+          scope,
         }
       },
     })

@@ -60,6 +60,20 @@ export interface StreamedAnswer {
   toolCalls: string[]
 }
 
+/** The diagnostics envelope returned beside `/knowledge-search` results. */
+export interface RetrievalMeta {
+  rerank?: {
+    applied?: boolean
+    candidate_count?: number
+    result_count?: number
+    [key: string]: unknown
+  }
+  [key: string]: unknown
+}
+
+/** What a `/knowledge-bases/{id}` probe says about one knowledge base. */
+export type KnowledgeBaseProbe = 'readable' | 'unreadable'
+
 /** Raised for any non-2xx response or transport failure, with the key redacted. */
 export class WeknoraApiError extends Error {
   readonly status: number | undefined
@@ -74,6 +88,7 @@ export class WeknoraApiError extends Error {
 interface Envelope<T> {
   success?: boolean
   data?: T
+  meta?: RetrievalMeta
   error?: unknown
   message?: string
   total?: number
@@ -224,6 +239,22 @@ export class WeknoraClient {
     input: { query: string, knowledgeBaseIds: string[], knowledgeIds: string[] },
     signal: AbortSignal,
   ): Promise<SearchResult[]> {
+    return (await this.searchWithMeta(input, signal)).data
+  }
+
+  /**
+   * Retrieval plus the `meta` envelope the server returns beside the hits.
+   *
+   * The server drops knowledge bases the caller cannot read silently (the ACL
+   * failure path is a `continue`, not an error), so a client can only infer
+   * "how many bases were actually searched" from the request set vs the hit
+   * set. `meta.rerank.candidate_count` (the pre-rerank candidate volume) is
+   * part of that inference, and the plain `search()` throws it away.
+   */
+  async searchWithMeta(
+    input: { query: string, knowledgeBaseIds: string[], knowledgeIds: string[] },
+    signal: AbortSignal,
+  ): Promise<{ data: SearchResult[], meta: RetrievalMeta }> {
     const envelope = await this.fetchJson<SearchResult[]>('/knowledge-search', {
       method: 'POST',
       body: {
@@ -232,7 +263,33 @@ export class WeknoraClient {
         ...input.knowledgeIds.length > 0 ? { knowledge_ids: input.knowledgeIds } : {},
       },
     }, signal)
-    return Array.isArray(envelope.data) ? envelope.data : []
+    return {
+      data: Array.isArray(envelope.data) ? envelope.data : [],
+      meta: envelope.meta ?? {},
+    }
+  }
+
+  /**
+   * Probe whether this credential can still read one knowledge base.
+   *
+   * `GET /knowledge-bases/{id}`: 200 means readable (a miss is just "no
+   * relevant content"); 403/404 means unreadable (share revoked, base deleted,
+   * no permission) — the only bases that were actually never searched. Any
+   * other failure (network, 5xx) propagates instead of being misreported as
+   * unreadable.
+   */
+  async probeKnowledgeBase(knowledgeBaseId: string, signal: AbortSignal): Promise<KnowledgeBaseProbe> {
+    try {
+      await this.fetchJson<KnowledgeBaseSummary>(
+        `/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`,
+        { method: 'GET' },
+        signal,
+      )
+      return 'readable'
+    } catch (error) {
+      if (error instanceof WeknoraApiError && (error.status === 403 || error.status === 404)) return 'unreadable'
+      throw error
+    }
   }
 
   /**

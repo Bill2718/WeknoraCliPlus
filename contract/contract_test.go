@@ -168,10 +168,19 @@ func TestResponseFieldsThePluginReadsStillExist(t *testing.T) {
 			ID:                "chunk-1",
 			Content:           "默认的 vector_threshold 是 0.5",
 			KnowledgeID:       "doc-1",
+			KnowledgeBaseID:   "kb-product",
 			ChunkIndex:        3,
 			KnowledgeTitle:    "检索流程.md",
 			KnowledgeFilename: "检索流程.md",
 			Score:             0.83,
+		},
+		"types.RetrievalMeta": types.RetrievalMeta{
+			Rerank: &types.RerankDiagnostics{Applied: true, CandidateCount: 12, ResultCount: 3},
+		},
+		"types.RerankDiagnostics": types.RerankDiagnostics{
+			Applied:        true,
+			CandidateCount: 12,
+			ResultCount:    3,
 		},
 		"types.Knowledge": types.Knowledge{
 			ID:                "doc-1",

@@ -159,6 +159,52 @@ test('an empty result set tells the model what to try next', async () => {
   assert.match(text, /Nothing in WeKnora matched/)
 })
 
+test('the scope block reports how many bases were actually searched', async () => {
+  const { byName } = await toolset({ knowledgeBaseIds: ['kb-product'] })
+  const { value, text } = await call(byName.get('weknora_search'), { query: '默认的检索阈值是多少' })
+  assert.equal(value.scope.requested_kbs, 1)
+  assert.equal(value.scope.hit_kbs, 1)
+  assert.equal(value.scope.missed_kbs, 0)
+  assert.deepEqual(value.scope.hit_kb_ids, ['kb-product'])
+  assert.equal(value.scope.candidates, value.count, 'candidates mirror the mocked meta.rerank.candidate_count')
+  assert.equal(value.scope.verified, false, 'no probe happens unless verify_scope asks for one')
+  assert.match(text, /范围：请求 1 库 · 命中 1 库 · 候选 \d+ · 返回 \d+ 段/)
+})
+
+test('verify_scope separates "no relevant content" from a revoked share', async () => {
+  // A query only kb-product can match, so kb-ops misses on content alone —
+  // the exact case a bare request/ hit-set diff cannot explain by itself.
+  const args = { query: '父子分块回溯父块', knowledge_base_ids: ['kb-product', 'kb-ops'] }
+  const unverified = await toolset({})
+  const before = (await call(unverified.byName.get('weknora_search'), args)).value
+  assert.equal(before.scope.requested_kbs, 2)
+  assert.equal(before.scope.hit_kbs, 1)
+  assert.equal(before.scope.missed_kbs, 1)
+  assert.equal(before.scope.verified, false)
+  assert.equal(before.scope.unreadable_kb_ids, undefined)
+
+  const probe = await toolset({})
+  const after = (await call(probe.byName.get('weknora_search'), { ...args, verify_scope: true })).value
+  assert.equal(after.scope.verified, true)
+  assert.equal(after.scope.unreadable_kb_ids, undefined, 'kb-ops is readable: its content just does not match')
+  assert.ok(probe.mock.requests.some(r => r.method === 'GET' && r.path === '/api/v1/knowledge-bases/kb-ops'))
+})
+
+test('a revoked share surfaces as unreadable after a verify_scope probe', async () => {
+  const { byName, mock } = await toolset({})
+  mock.fail('/api/v1/knowledge-bases/kb-ops', 403)
+  const { value, text } = await call(byName.get('weknora_search'), {
+    query: '父子分块回溯父块',
+    knowledge_base_ids: ['kb-product', 'kb-ops'],
+    verify_scope: true,
+  })
+  assert.equal(value.scope.verified, true)
+  assert.deepEqual(value.scope.unreadable_kb_ids, ['kb-ops'])
+  assert.match(text, /kb-ops/)
+  assert.match(text, /不可读/)
+  assert.match(text, /分享可能已撤销/)
+})
+
 test('search rejects a missing query before touching the network', async () => {
   const { byName } = await toolset()
   await assert.rejects(byName.get('weknora_search').execute({}, exec), /"query" is required/)
