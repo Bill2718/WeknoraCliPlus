@@ -1,24 +1,23 @@
-# @wxg-prc-cpg/dsh-weknora
+# WeknoraCliPlus
 
 [English](./README.md) | 简体中文
 
-[npm](https://www.npmjs.com/package/@wxg-prc-cpg/dsh-weknora)
+本仓库基于 [WeKnora 官方 DSH 插件](https://github.com/Tencent/WeKnora/tree/e09481552bd15752d450ca08b167d09a75229f5f/packages/dsh-weknora)，补充了共享知识库的名称和 ID。可以直接问“请查一下《星河项目手册》知识库，验收要求是什么？”。
 
-一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）插件，让 harness 里的 Agent 直接用上
-[WeKnora](https://github.com/Tencent/WeKnora) 知识库：混合检索、按文档通读、以及 WeKnora 自己带引用的成稿答案。
+插件引导 Agent 先列出知识库，再将匹配的 ID 传给检索或问答工具。没有点名库时，默认检索范围保持不变。详见[修复说明与验收方法](docs/dsh-shared-kb-minimal-fix.md)。
 
-dsh 本身没有任何检索、向量或知识库能力——它的 `grep`、`glob` 只看工作区文件，`web_search` 只看互联网。这个插件把缺的这一
-块换成你自己的文档。
+## 安装修复版
 
-## 安装
+保留上游包名以兼容 DSH 的插件加载方式。修复版没有发布到 npm，请从源码打包安装。建议先在独立的 DSH 配置中验证。
 
 ```sh
-# 从 npm 安装（推荐：装到的是构建产物，用户无需授权执行构建脚本）
-dsh plugin --profile web add @wxg-prc-cpg/dsh-weknora
-
-# 或者从本仓库的检出目录安装
-dsh plugin --profile web add ./packages/dsh-weknora
+git clone https://github.com/Bill2718/WeknoraCliPlus.git
+cd WeknoraCliPlus
+npm ci
+npm pack
+dsh plugin --profile web add "$PWD/wxg-prc-cpg-dsh-weknora-0.1.0-shared.1.tgz"
 ```
+
 
 然后把它指向你的部署。插件自带的配置层会读环境变量，所以最快的起步方式是：
 
@@ -72,7 +71,7 @@ patch 是整块替换该行的 `config`，所以要保留的字段需要一并�
 
 | 工具 | WeKnora 接口 | 模型拿到什么 |
 |---|---|---|
-| `weknora_list_knowledge_bases` | `GET /knowledge-bases` | 知识库名称与 id，用于说明有哪些库，或为后续检索缩小范围 |
+| `weknora_list_knowledge_bases` | `GET /knowledge-bases` + `GET /shared-knowledge-bases` | 当前空间和共享知识库的名称、ID 以及可用的共享组织名 |
 | `weknora_search` | `POST /knowledge-search` + `GET /knowledge/search` | 原文片段与排序，每条带 `knowledge_id`、得分、分块序号，外加查询点名的文档 |
 | `weknora_read_document` | `GET /chunks/:knowledge_id` + `GET /knowledge/:id` | 单个文档按序拼回的正文，开头给出标题与摘要，支持翻页 |
 | `weknora_ask` | `POST /sessions`（仅新建会话时），然后调用 `POST /knowledge-chat/:id` 或 `POST /agent-chat/:id` | WeKnora 自己的答案、引用、服务端用过的工具，以及可续聊的 `session_id` |
@@ -81,9 +80,12 @@ patch 是整块替换该行的 `config`，所以要保留的字段需要一并�
 文档名，因为模型常常分不清自己要找的是「哪里讲了这件事」还是「那份叫 X 的文档在哪」。当查询读起来像个标题时，结果里会额外
 列出被点名的文档——这样即便某份文档的正文用词与标题完全不同，也依然够得着。
 
-范围不需要配置。没有指定知识库的调用，检索接口会直接拒绝，RAG 接口则会在什么都没检索到的情况下作答，因此当
-`knowledgeBaseIds` 为空时，插件会自己解析出该凭据可见的全部知识库并一并使用；这份清单每个进程只解析一次，且由
-`weknora_search` 与 `weknora_ask` 共用。让模型先去挑反而更糟：知识库的命名往往糟糕到无从选择。
+指定库名时，Agent 可以用 `weknora_list_knowledge_bases` 的可选参数 `name` 精确匹配，再通过 `knowledge_base_ids`
+将唯一匹配的 ID 传给检索或问答工具。找不到或有重名时，工具会提示 Agent 请你确认。省略 `name` 可列出全部库。
+每次列举都会重新获取共享列表。共享接口返回 403 或 404 时，工具会提示共享列表不可用，并保留当前空间的结果。
+
+没有指定范围且未配置 `knowledgeBaseIds` 时，检索和 RAG 问答仍使用 `GET /knowledge-bases` 返回的当前空间列表，
+每个进程缓存一次。要默认检索共享库，请将其 ID 和其他需要检索的库 ID 一起填入 `knowledgeBaseIds`。
 
 `weknora_ask` 把整个问题委派给 WeKnora。它适合跨多篇文档、需要综合的宽泛问题，也就是自己检索要来回好几轮的场景；它在服务端
 再跑一个模型，所以慢，而且返回的是结论而非支撑结论的证据。配了 `agentId` 时它不会自己填范围：自定义 Agent 会按自己的知识库
@@ -120,7 +122,7 @@ handle 模式，之后也一直用 handle。
 | `baseUrl` | `http://localhost:8080/api/v1` | 缺少 `/api/v1` 时自动补全 |
 | `apiKey` | 未设置 | `X-API-Key`；不设表示部署无鉴权 |
 | `tenantId` | 未设置 | `X-Tenant-ID`，平台级 Key 必填 |
-| `knowledgeBaseIds` | `[]` | 调用未指定范围时的默认值；留空表示检索该凭据可见的全部知识库 |
+| `knowledgeBaseIds` | `[]` | 检索和 RAG 问答的默认范围。留空时使用当前空间列表 |
 | `agentId` | 未设置 | 让 `weknora_ask` 走 ReAct 流水线 |
 | `maxResults` | `8` | 同时是 `max_results` 与引用条数的上限 |
 | `maxChunkChars` | `1200` | 单个片段的字符预算 |
@@ -158,9 +160,7 @@ profile，而它写出的 profile 把设置放在 `pnpm-workspace.yaml` 里。�
 
 无界面集成测试使用 dsh `0.2.2-rc.5`、模拟 WeKnora 服务和模拟模型。
 
-已针对 dsh `0.1.0-rc.8` 与 WeKnora `0.8.0` 验证。dsh 处于 developer preview 并明确会有破坏性变更；本包因此**没有任何运行
-时依赖**，交给 `ctx.tools.register()` 的只是一个普通对象，不锁定任何 harness 包版本。如果 harness 的工具定义契约发生变化，
-请在本仓库提 issue。
+共享库测试使用 dsh `0.2.2-rc.5` 和 WeKnora `v0.9.1`。上游 Go 契约测试依赖 WeKnora 主仓库的内部类型，需在主仓库运行。
 
 ## 许可
 

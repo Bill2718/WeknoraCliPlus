@@ -1,10 +1,6 @@
 {
   "name": "@wxg-prc-cpg/dsh-weknora",
-  "version": "0.1.0",
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/"
-  },
+  "version": "0.1.0-shared.1",
   "description": "WeKnora knowledge retrieval tools for DeepSeek Harness (dsh): semantic search, document reading and RAG/agent answers over your own knowledge bases.",
   "keywords": [
     "dsh",
@@ -18,14 +14,13 @@
   ],
   "license": "MIT",
   "author": "WeKnora",
-  "homepage": "https://github.com/Tencent/WeKnora/tree/main/packages/dsh-weknora",
+  "homepage": "https://github.com/Bill2718/WeknoraCliPlus",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Tencent/WeKnora.git",
-    "directory": "packages/dsh-weknora"
+    "url": "git+https://github.com/Bill2718/WeknoraCliPlus.git"
   },
   "bugs": {
-    "url": "https://github.com/Tencent/WeKnora/issues"
+    "url": "https://github.com/Bill2718/WeknoraCliPlus/issues"
   },
   "type": "module",
   "main": "./dist/index.js",
@@ -61,5 +56,6 @@
   "devDependencies": {
     "@types/node": "^22.13.0",
     "typescript": "^5.7.3"
-  }
+  },
+  "private": true
 }
