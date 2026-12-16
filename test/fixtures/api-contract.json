@@ -42,6 +42,33 @@
       "goRequestType": null
     },
     {
+      "tool": "weknora_search",
+      "method": "POST",
+      "path": "/api/v1/knowledge-search",
+      "query": { "resource_urls": "public" },
+      "body": {
+        "query": "父子分块回溯父块",
+        "knowledge_base_ids": ["kb-product", "kb-ops"]
+      },
+      "goRequestType": "session.SearchKnowledgeRequest"
+    },
+    {
+      "tool": "weknora_search",
+      "method": "GET",
+      "path": "/api/v1/knowledge/search",
+      "query": { "keyword": "父子分块回溯父块", "limit": "8", "resource_urls": "public" },
+      "body": null,
+      "goRequestType": null
+    },
+    {
+      "tool": "weknora_search",
+      "method": "GET",
+      "path": "/api/v1/knowledge-bases/kb-ops",
+      "query": { "resource_urls": "public" },
+      "body": null,
+      "goRequestType": null
+    },
+    {
       "tool": "weknora_read_document",
       "method": "GET",
       "path": "/api/v1/chunks/doc-retrieval-pipeline",
@@ -101,11 +128,14 @@
       "id",
       "content",
       "knowledge_id",
+      "knowledge_base_id",
       "chunk_index",
       "knowledge_title",
       "knowledge_filename",
       "score"
     ],
+    "types.RetrievalMeta": ["rerank"],
+    "types.RerankDiagnostics": ["candidate_count"],
     "types.Chunk": ["id", "content", "chunk_index", "knowledge_id"],
     "types.Knowledge": [
       "id",

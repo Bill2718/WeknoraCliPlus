@@ -1,6 +1,6 @@
 # 共享知识库检索与问答
 
-`0.1.0-shared.2` 基于官方 `@wxg-prc-cpg/dsh-weknora@0.1.0`，同时覆盖按名称选库和未点名时的默认检索。使用现有 WeKnora API，无需修改服务端或提高凭据权限。
+`0.1.0-shared.3` 基于官方 `@wxg-prc-cpg/dsh-weknora@0.1.0`，同时覆盖按名称选库和未点名时的默认检索。使用现有 WeKnora API，无需修改服务端或提高凭据权限。
 
 ## 如何选库
 
@@ -14,6 +14,17 @@
 
 [客户端](../src/client.ts) 使用同一凭据调用 `GET /knowledge-bases` 和 `GET /shared-knowledge-bases`。共享库 ID 来自 `data[].knowledge_base.id`。[工具实现](../src/tools.ts) 在自动选库时保留当前空间列表缓存，每次重新读取共享列表。分享和撤权在下次自动检索时生效，无需重启。共享列表返回 403 或 404 时，仍可使用当前空间列表。两者均不可用时提示检查凭据。
 
+## 实际查了几个库：scope 块与 verify_scope
+
+服务端对不可读的库是**静默跳过**（ACL 失败 = `continue`，不报错），客户端无法从响应直接得知"到底查了几个库"。插件用三层方案逼近真相：
+
+1. **每次检索附带 `scope` 块**（零额外请求）：`requested_kbs`（请求的库数）与 `hit_kb_ids`（结果里出现过的 `knowledge_base_id` 去重）求差集，加上 `meta.rerank.candidate_count`（rerank 前候选量，来自 `/knowledge-search` 响应的 `meta` 字段）。渲染页脚一行：`范围：请求 N 库 · 命中 M 库 · 候选 C · 返回 R 段`。
+2. **`verify_scope: true` 按需核实**：只对未命中的库逐个 `GET /knowledge-bases/{id}`（200=可读、403/404=不可读），区分"没有相关内容"和"分享被撤销"。网络故障记为未知而非不可读，避免误报。
+3. **措辞约定**：未命中 ≠ 不可读。未经探测时只说"未命中、原因未核实"；探测后才能说"不可读（分享可能已撤销）"。
+
+新增客户端方法：`searchWithMeta()`（返回 `{ data, meta }`，`search()` 委托它保持原签名）与 `probeKnowledgeBase()`。字段命名与 WeKnora 服务端 C 方案的 `meta.scope`（requested/resolved/skipped/candidates）对齐，将来服务端支持 `scope` 参数时插件可平移切换数据来源。
+
+
 ## 验收步骤
 
 1. 使用两个测试账号。甲把含独特答案标记的知识库只读共享给乙，乙开始时没有自有库。使用乙的同一把 API Key，清空默认 ID。
@@ -21,4 +32,6 @@
 3. 乙创建自有库后重新加载插件，确认未点名时请求同时包含两个 ID，且共享库原文仍能命中。保持进程运行，撤销分享后再次提问，确认请求不含共享库 ID。恢复分享后重新验证。
 4. 分别显式传入自有库 ID 和配置默认自有库 ID，确认两种情况下请求都不追加共享库。按共享库名称提问时确认只查询目标库。
 
-在本仓库根目录执行 `npm ci`、`npm run typecheck`、`npm test`。执行 `DSH_BIN=/path/to/dsh npm run e2e` 可复测三个模拟场景。Go 契约测试需在含本次改动的 WeKnora 主仓库运行 `go test ./packages/dsh-weknora/contract/...`。
+在本仓库根目录执行 `npm ci`、`npm run typecheck`、`npm test`。执行 `DSH_BIN=/path/to/dsh npm run e2e` 可复测三个模拟场景。Go 契约测试需在含本次改动的 WeKnora 主仓库运行 `go test ./packages/dsh-weknora/contract/...`（需要 C 编译器：pg_query_go 依赖 cgo）。
+
+scope 块的验收：检索后检查 `scope.requested_kbs`/`hit_kbs`/`missed_kbs` 与渲染页脚一致；传 `verify_scope: true` 后，被撤销分享的库会出现在 `unreadable_kb_ids`，内容不相关的库核实为可读。

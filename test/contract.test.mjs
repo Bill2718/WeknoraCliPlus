@@ -29,6 +29,12 @@ async function replayCalls() {
   const ragTools = new Map(createTools(new WeknoraClient(ragConfig), ragConfig).map(tool => [tool.name, tool]))
   await ragTools.get('weknora_list_knowledge_bases').execute({}, exec)
   await ragTools.get('weknora_search').execute({ query: '默认的检索阈值是多少' }, exec)
+  // verify_scope with a base that misses on content: exercises the per-base
+  // readability probe, so the fixture covers that call too.
+  await ragTools.get('weknora_search').execute(
+    { query: '父子分块回溯父块', knowledge_base_ids: ['kb-product', 'kb-ops'], verify_scope: true },
+    exec,
+  )
   await ragTools.get('weknora_read_document').execute(
     { knowledge_id: 'doc-retrieval-pipeline', page: 1, page_size: 5 },
     exec,
@@ -67,11 +73,12 @@ test('the plugin makes exactly the documented WeKnora calls', () => {
 })
 
 test('the fixture covers every endpoint the plugin touches', () => {
-  const endpoints = new Set(observed.map(call => call.path.replace(/\/(session-mock-1|s1|doc-[\w-]+)$/, '/:id')))
+  const endpoints = new Set(observed.map(call => call.path.replace(/\/(session-mock-1|s1|doc-[\w-]+|kb-[\w-]+)$/, '/:id')))
   assert.deepEqual([...endpoints].sort(), [
     '/api/v1/agent-chat/:id',
     '/api/v1/chunks/:id',
     '/api/v1/knowledge-bases',
+    '/api/v1/knowledge-bases/:id',
     '/api/v1/shared-knowledge-bases',
     '/api/v1/knowledge-search',
     '/api/v1/knowledge-chat/:id',

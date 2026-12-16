@@ -101,6 +101,9 @@ function searchResults(query, knowledgeBaseIds, knowledgeIds) {
       id: `${document.knowledge_id}-chunk-${index}`,
       content,
       knowledge_id: document.knowledge_id,
+      // The real SearchResult carries the originating base (see
+      // internal/types/search.go); the scope block counts on it.
+      knowledge_base_id: document.knowledge_base_id,
       knowledge_title: document.knowledge_title,
       chunk_index: index,
       score: scoreOf(query, content),
@@ -202,6 +205,20 @@ export async function startMockWeknora(options = {}) {
         return
       }
 
+      // The per-base GET the verify_scope probe walks. A known base answers
+      // 200; an unknown one 404s, which is what a deleted base looks like.
+      // Tests can also force 403 through `fail()` to simulate a revoked share.
+      if (request.method === 'GET' && url.pathname.startsWith('/api/v1/knowledge-bases/')) {
+        const id = decodeURIComponent(url.pathname.slice('/api/v1/knowledge-bases/'.length))
+        const base = (options.owned ?? KNOWLEDGE_BASES).find(entry => entry.id === id)
+        if (base === undefined) {
+          json(404, { success: false, error: { message: 'knowledge base not found' } })
+          return
+        }
+        json(200, { success: true, data: base })
+        return
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/v1/shared-knowledge-bases') {
         json(200, { success: true, data: options.shared ?? [] })
         return
@@ -256,12 +273,17 @@ export async function startMockWeknora(options = {}) {
           })
           return
         }
+        const scoped = body.knowledge_base_ids ?? []
+        const results = rewriteResources(
+          searchResults(body.query ?? '', scoped, body.knowledge_ids ?? []),
+          publicMode,
+        )
+        // The real handler returns `meta` beside `data` (qa.go:996-1000);
+        // candidate_count is the pre-rerank pool size the scope block reports.
         json(200, {
           success: true,
-          data: rewriteResources(
-            searchResults(body.query, body.knowledge_base_ids ?? [], body.knowledge_ids ?? []),
-            publicMode,
-          ),
+          data: results,
+          meta: { rerank: { applied: true, candidate_count: results.length, result_count: results.length } },
         })
         return
       }
